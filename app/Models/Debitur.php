@@ -23,6 +23,7 @@ class Debitur extends Model
         'nominal_pengajuan',
         'tenor_bulan',
         'status_verifikasi',
+        'catatan_penolakan',
         'status_pelunasan',
     ];
 

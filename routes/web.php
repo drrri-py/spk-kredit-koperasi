@@ -100,6 +100,7 @@ Route::middleware(['auth', 'verified'])->group(function () {
         Route::post('/debitur', [DebiturController::class, 'store'])->name('debitur.store');
         Route::get('/debitur/{id}/edit', [DebiturController::class, 'edit'])->name('debitur.edit');
         Route::put('/debitur/{id}', [DebiturController::class, 'update'])->name('debitur.update');
+        Route::patch('/debitur/{id}/verifikasi', [DebiturController::class, 'verifyDocuments'])->name('debitur.verifikasi');
         Route::patch('/debitur/{id}/pelunasan', [DebiturController::class, 'togglePelunasan'])->name('debitur.pelunasan');
         Route::delete('/debitur/{id}', [DebiturController::class, 'destroy'])->name('debitur.destroy');
 

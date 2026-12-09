@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Models\Debitur;
+use App\Models\DebiturDocument;
 use App\Models\Kriteria;
 use App\Models\PenilaianDetail;
 use App\Models\SawResult;
@@ -25,7 +26,7 @@ class DebiturController extends Controller
 
     public function index(): Response
     {
-        $debiturs = Debitur::with(['penilaianDetails.kriteria', 'sawResult'])
+        $debiturs = Debitur::with(['penilaianDetails.kriteria', 'sawResult', 'documents'])
             ->latest()
             ->get();
 
@@ -130,7 +131,6 @@ class DebiturController extends Controller
                 'telepon' => $request->telepon,
                 'nominal_pengajuan' => $request->nominal_pengajuan,
                 'tenor_bulan' => $request->tenor_bulan,
-                'status_verifikasi' => 'diverifikasi',
             ]);
 
             foreach ($request->penilaian as $kriteriaId => $nilaiSkor) {
@@ -182,6 +182,42 @@ class DebiturController extends Controller
     }
 
     /**
+     * Verifikasi atau tolak keabsahan dokumen persyaratan debitur oleh analis kredit
+     */
+    public function verifyDocuments(Request $request, int $id): RedirectResponse
+    {
+        $debitur = Debitur::findOrFail($id);
+
+        $validated = $request->validate([
+            'status_verifikasi' => 'required|in:diverifikasi,ditolak',
+            'catatan_penolakan' => 'required_if:status_verifikasi,ditolak|nullable|string|max:500',
+        ], [
+            'catatan_penolakan.required_if' => 'Catatan penolakan wajib diisi saat menolak berkas.',
+        ]);
+
+        $status = $validated['status_verifikasi'];
+
+        DB::transaction(function () use ($debitur, $status, $validated) {
+            $debitur->update([
+                'status_verifikasi' => $status,
+                'catatan_penolakan' => $status === 'ditolak' ? $validated['catatan_penolakan'] : null,
+            ]);
+
+            if ($status === 'ditolak') {
+                SawResult::where('debitur_id', $debitur->id)->delete();
+            }
+        });
+
+        $this->sawService->calculateAndSave();
+
+        $message = $status === 'diverifikasi'
+            ? "Berkas {$debitur->nama_lengkap} berhasil diverifikasi dan siap dinilai."
+            : "Berkas {$debitur->nama_lengkap} ditolak dan dikecualikan dari pemrosesan SAW.";
+
+        return redirect()->route('debitur.index')->with('success', $message);
+    }
+
+    /**
      * Tampilkan formulir pengajuan pinjaman mandiri anggota
      */
     public function createMandiri(): Response|RedirectResponse
@@ -221,29 +257,58 @@ class DebiturController extends Controller
         }
 
         $request->validate([
-            'nik' => 'required|string|max:20',
+            'nik' => 'required|digits:16',
             'unit_kerja' => 'required|string|max:100',
             'alamat' => 'required|string',
             'telepon' => 'required|string|max:20',
             'nominal_pengajuan' => 'required|numeric|min:500000',
             'tenor_bulan' => 'required|integer|min:1|max:60',
+            'dokumen_ktp' => 'nullable|file|mimes:pdf,jpg,jpeg,png|max:2048',
+            'dokumen_kk' => 'nullable|file|mimes:pdf,jpg,jpeg,png|max:2048',
+            'dokumen_slip_gaji' => 'nullable|file|mimes:pdf,jpg,jpeg,png|max:2048',
+            'dokumen_jaminan' => 'nullable|file|mimes:pdf,jpg,jpeg,png|max:2048',
         ], [
+            'nik.required' => 'NIK KTP wajib diisi.',
+            'nik.digits' => 'NIK KTP harus terdiri dari tepat 16 digit angka.',
             'nominal_pengajuan.min' => 'Nominal pengajuan minimal adalah Rp 500.000.',
             'tenor_bulan.max' => 'Maksimal jangka waktu tenor pinjaman adalah 60 bulan.',
+            '*.mimes' => 'Format berkas harus berupa PDF, JPG, JPEG, atau PNG.',
+            '*.max' => 'Ukuran berkas maksimal adalah 2 MB.',
+            '*.uploaded' => 'Berkas gagal diunggah karena ukuran melebihi batas maksimal 2 MB.',
         ]);
 
-        Debitur::create([
-            'user_id' => $user->id,
-            'no_anggota' => $user->no_anggota,
-            'nama_lengkap' => $user->name,
-            'nik' => $request->nik,
-            'unit_kerja' => $request->unit_kerja,
-            'alamat' => $request->alamat,
-            'telepon' => $request->telepon,
-            'nominal_pengajuan' => $request->nominal_pengajuan,
-            'tenor_bulan' => $request->tenor_bulan,
-            'status_verifikasi' => 'menunggu_penilaian',
-        ]);
+        $documentMap = [
+            'dokumen_ktp' => 'KTP',
+            'dokumen_kk' => 'Kartu Keluarga',
+            'dokumen_slip_gaji' => 'Slip Gaji',
+            'dokumen_jaminan' => 'Agunan',
+        ];
+
+        DB::transaction(function () use ($request, $user, $documentMap) {
+            $debitur = Debitur::create([
+                'user_id' => $user->id,
+                'no_anggota' => $user->no_anggota,
+                'nama_lengkap' => $user->name,
+                'nik' => $request->nik,
+                'unit_kerja' => $request->unit_kerja,
+                'alamat' => $request->alamat,
+                'telepon' => $request->telepon,
+                'nominal_pengajuan' => $request->nominal_pengajuan,
+                'tenor_bulan' => $request->tenor_bulan,
+                'status_verifikasi' => 'menunggu_penilaian',
+            ]);
+
+            foreach ($documentMap as $field => $label) {
+                if ($request->hasFile($field)) {
+                    $path = $request->file($field)->store('dokumen-debitur', 'public');
+                    DebiturDocument::create([
+                        'debitur_id' => $debitur->id,
+                        'jenis_dokumen' => $label,
+                        'file_path' => $path,
+                    ]);
+                }
+            }
+        });
 
         return redirect()->route('anggota.dashboard')->with('success', 'Permohonan pinjaman berhasil diajukan dan sedang menunggu verifikasi petugas analis kredit.');
     }
